@@ -1,0 +1,17 @@
+version: '3.8'
+
+services:
+  recruitiq:
+    build: .
+    container_name: recruitiq
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      # Persist SQLite database, uploaded resumes/documents, and system backups on VM disk
+      - ./data:/app/data
+    env_file:
+      - .env
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000

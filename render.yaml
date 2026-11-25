@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: recruitiq-test
+    runtime: python
+    region: singapore
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: recruitiq-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: HOST
+        value: "0.0.0.0"
+      - key: ALLOW_DEFAULT_ADMIN_LOGIN
+        value: "true"
+      - key: RECRUITIQ_DISABLE_SCHEDULER
+        value: "0"
+      - key: RECRUITIQ_MIGRATE_BUNDLED_SQLITE
+        value: "true"
+      - key: COMPANY_NAME
+        value: "RecruitIQ"
+
+databases:
+  - name: recruitiq-db
+    plan: free
+    region: singapore
+    databaseName: recruitiq
+    user: recruitiq
