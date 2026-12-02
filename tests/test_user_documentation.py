@@ -28,8 +28,7 @@ with TestClient(fixture['app']) as c:
     assert html.headers['content-disposition']=='inline'
     md=c.get('/user-guide')
     assert md.status_code==200 and 'attachment' in md.headers['content-disposition']
-    md_text=md.text.replace('\r\n', '\n')
-    assert md_text==(root/'USER_GUIDE.md').read_text(encoding='utf-8')
+    assert md.text==(root/'USER_GUIDE.md').read_text(encoding='utf-8')
     structure=Structure();structure.feed(html.text)
     assert structure.sections==30
     assert len(structure.images)==102
@@ -37,16 +36,16 @@ with TestClient(fixture['app']) as c:
     assert all(int(image['width'])>0 and int(image['height'])>0 for image in structure.images)
     assert len(structure.ids)==len(set(structure.ids)), 'Duplicate anchors'
     assert set(structure.links)<=set(structure.ids), 'Broken guide anchor'
-    for heading in re.findall(r'^## (.+)$',md_text,re.M):
+    for heading in re.findall(r'^## (.+)$',md.text,re.M):
         assert heading.replace('&','&amp;') in html.text, heading
     for term in ['Scheduled interview date/time','Joining date','Mark done','Reopen recruitment work','Do Not Submit','Not Joined','Offer (planned)','Contract &amp; Documentation']:
         assert term in html.text,term
-    assert len(md_text.split())>13000
+    assert len(md.text.split())>13000
     assert [int(re.search(r'^Figure (\d+) ',image['alt'])[1]) for image in structure.images]==list(range(1,103))
     for term in ['New candidate core inputs','Edit an existing candidate','Add and edit skills step by step','Add and edit academic qualifications','Add and edit employment history','Post a new requirement','Create the client in the five form sections','Candidate duplicate matching and overwrite risk','Other entity import relationships','Entry and edit screenshot coverage index','post-extraction review screenshot is not included']:
-        assert term in md_text, term
+        assert term in md.text, term
     expected_shots={'candidate-new-top','candidate-new-operational','candidate-edit-top','candidate-edit-operational','skill-add','skill-edit','academic-add','academic-edit','employment-add','employment-edit','profile-document-upload','client-new-top','client-new-agreement','client-edit-top','client-edit-agreement','client-edit-operational','job-new-top','job-edit-top','job-edit-defaults','job-edit-matching','matching-actions','job-pipeline','interview-new','interview-edit','interview-feedback','offer-new','offer-edit','contract-new','contract-edit','placement-new','placement-edit','task-new','task-edit','followup-new','communication-new','communication-edit','document-edit','document-entity-upload','import-preview','import-history','workflow-new','workflow-edit','scheduled-export-new','scheduled-export-edit','message-template-new','message-template-edit','email-template-new','email-template-edit','telegram-recipient-new','telegram-recipient-edit','user-new','user-edit','role-new','role-permissions','role-permissions-lower','account-password','backup-restore'}
-    references=re.findall(r'\]\(static/guide-images/([a-z-]+)\.jpg\)',md_text)
+    references=re.findall(r'\]\(static/guide-images/([a-z-]+)\.jpg\)',md.text)
     assert expected_shots<=set(references), 'Missing input or edit screenshot'
     assert len(references)==len(set(references))
     assert 'admin@123' not in html.text and 'dkagrawal90@' not in html.text
@@ -56,8 +55,8 @@ with TestClient(fixture['app']) as c:
     with ZipFile(BytesIO(archive.content)) as package:
         names=package.namelist()
         assert len(names)==104
-        assert package.read('USER_GUIDE.md').decode().replace('\r\n', '\n')==md.text.replace('\r\n', '\n')
-        assert package.read('RecruitIQ_Complete_User_Guide.html').decode().replace('\r\n', '\n')==html.text.replace('\r\n', '\n')
+        assert package.read('USER_GUIDE.md').decode()==md.text
+        assert package.read('RecruitIQ_Complete_User_Guide.html').decode()==html.text
         assert all(name in {'USER_GUIDE.md','RecruitIQ_Complete_User_Guide.html'} or re.fullmatch(r'static/guide-images/[a-z-]+\.jpg',name) for name in names)
         assert all(package.read(name).startswith(b'\xff\xd8\xff') for name in names if name.endswith('.jpg'))
     release=(root/'static'/'release.js').read_text(encoding='utf-8')

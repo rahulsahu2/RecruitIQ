@@ -690,6 +690,10 @@ def candidate_query(s,p):
     q=s.query(Candidate)
     if p.get('q'):
         like=f"%{p['q']}%"; q=q.filter(or_(Candidate.first_name.ilike(like),Candidate.last_name.ilike(like),Candidate.phone.ilike(like),Candidate.email.ilike(like),Candidate.current_company.ilike(like),Candidate.designation.ilike(like),Candidate.city.ilike(like),Candidate.state.ilike(like),Candidate.tags.ilike(like)))
+    for word in str(p.get('keyword') or '').split():  # each word must match profile, skills or education
+        like=f"%{word}%"; q=q.filter(or_(Candidate.tags.ilike(like),Candidate.remarks.ilike(like),Candidate.designation.ilike(like),Candidate.current_company.ilike(like),
+            Candidate.id.in_(s.query(CandidateSkill.candidate_id).filter(CandidateSkill.skill.ilike(like))),
+            Candidate.id.in_(s.query(CandidateEducation.candidate_id).filter(or_(CandidateEducation.degree.ilike(like),CandidateEducation.specialization.ilike(like))))))
     for field in ['status','employment_type','availability','source','recruiter','city','state','current_company']:
         if p.get(field):q=q.filter(getattr(Candidate,field)==p[field])
     if p.get('experience_min') is not None:q=q.filter(Candidate.total_experience>=p['experience_min'])
@@ -1123,7 +1127,7 @@ class CandidateIn(BaseModel):
 DATE_FIELDS={'joining_date','contract_start','contract_end','last_verified','consent_date','retention_date','exit_date'}
 def candidate_values(x):return {k:(parse_date(v) if k in DATE_FIELDS else v) for k,v in x.model_dump().items()}
 @app.get('/api/candidates')
-def candidates(q:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,limit:int=5000,db:Session=Depends(db)):
+def candidates(q:str='',keyword:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,limit:int=5000,db:Session=Depends(db)):
     p=locals();rows=candidate_query(db,p).limit(min(limit,10000)).all();um=user_labels(db,[getattr(c,'created_by_user_id',None) for c in rows]+[getattr(c,'updated_by_user_id',None) for c in rows]);return [serialize_candidate(c,um) for c in rows]
 @app.get('/api/candidates/{cid}')
 def get_candidate(cid:int,db:Session=Depends(db)):
@@ -1300,7 +1304,10 @@ async def preview_candidate_resume(file:UploadFile=File(...)):
 
 @app.post('/api/candidates')
 def create_candidate(x:CandidateIn,db:Session=Depends(db)):
-    c=Candidate(candidate_code=candidate_code(db),**candidate_values(x));db.add(c);db.commit();db.refresh(c);um=user_labels(db,[getattr(c,'created_by_user_id',None),getattr(c,'updated_by_user_id',None)]);return serialize_candidate(c,um)
+    c=existing_candidate(db,Candidate,x.email,x.phone);found=bool(c)
+    if found:fill_blanks(c,{k:v for k,v in candidate_values(x).items() if k in x.model_fields_set})
+    else:c=Candidate(candidate_code=candidate_code(db),**candidate_values(x));db.add(c)
+    db.commit();db.refresh(c);um=user_labels(db,[getattr(c,'created_by_user_id',None),getattr(c,'updated_by_user_id',None)]);return {**serialize_candidate(c,um),'existing':found}
 @app.put('/api/candidates/{cid}')
 def update_candidate(cid:int,x:CandidateIn,db:Session=Depends(db)):
     c=db.get(Candidate,cid)
@@ -1704,7 +1711,7 @@ def send_job_submission_email(jid:int,x:SubmissionEmailIn,db:Session=Depends(db)
     emails += [e.strip() for e in x.to_emails if e.strip()]
     cc=[e.strip() for e in x.cc_emails if e.strip()]
     emails=list(dict.fromkeys(emails));cc=list(dict.fromkeys(cc))
-    if not emails: raise HTTPException(400,'Select at least one requirement user/contact with an email address')
+    if not emails: raise HTTPException(400,'Select at least one job user/contact with an email address')
     candidates=[]
     blocked=[]
     for cid in x.candidate_ids:
@@ -2121,13 +2128,13 @@ def detect_mapping(cols):
     return m
 def export_df(s,p):return pd.DataFrame([serialize_candidate(c) for c in candidate_query(s,p).limit(100000).all()],columns=EXPORT_FIELDS)
 @app.get('/api/export/candidates.xlsx')
-def export_xlsx(q:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,db:Session=Depends(db)):
+def export_xlsx(q:str='',keyword:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,db:Session=Depends(db)):
     p=locals();df=export_df(db,p);bio=io.BytesIO()
     with pd.ExcelWriter(bio,engine='openpyxl') as w:
         df.to_excel(w,index=False,sheet_name='Candidates');pd.DataFrame([{'Generated':datetime.now().isoformat(),'Records':len(df),'Filters':json.dumps({k:v for k,v in p.items() if k!='db' and v not in ('',None,False)})}]).to_excel(w,index=False,sheet_name='Summary')
     bio.seek(0);return StreamingResponse(bio,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename=RecruitIQ_Candidates_Filtered.xlsx'})
 @app.get('/api/export/candidates.csv')
-def export_csv(q:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,db:Session=Depends(db)):
+def export_csv(q:str='',keyword:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,db:Session=Depends(db)):
     df=export_df(db,locals());bio=io.StringIO();df.to_csv(bio,index=False);return StreamingResponse(iter([bio.getvalue()]),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=RecruitIQ_Candidates_Filtered.csv'})
 @app.post('/api/import/candidates/preview')
 async def import_preview(file:UploadFile=File(...)):
@@ -2156,12 +2163,12 @@ async def import_candidates(file:UploadFile=File(...),db:Session=Depends(db)):
             c=None
             if source_code:
                 c=db.query(Candidate).filter(Candidate.candidate_code==source_code).first()
-            if not c and phone:c=db.query(Candidate).filter(Candidate.phone==phone).first()
-            if not c and email:c=db.query(Candidate).filter(Candidate.email==email).first()
+            if not c:c=existing_candidate(db,Candidate,email,phone)
             vals={'first_name':first,'last_name':last,'phone':phone,'email':email,'city':str(val('city')),'state':str(val('state')),'country':str(val('country','India')),'current_company':str(val('current_company')),'designation':str(val('designation')),'total_experience':num(val('total_experience')),'relevant_experience':num(val('relevant_experience')),'current_ctc':num(val('current_ctc')),'expected_ctc':num(val('expected_ctc')),'notice_period':int(num(val('notice_period'))) if num(val('notice_period')) is not None else None,'joining_date':parse_date(val('joining_date')),'contract_start':parse_date(val('contract_start')),'contract_end':parse_date(val('contract_end')),'employment_type':str(val('employment_type','Permanent')),'availability':str(val('availability','Available')),'source':str(val('source','Other')),'recruiter':str(val('recruiter')),'status':str(val('status','Active')),'tags':str(val('tags')),'remarks':str(val('remarks')),'consent_status':str(val('consent_status')),'linkedin':str(val('linkedin')),'github':str(val('github')),'last_verified':parse_date(val('last_verified')),'preferred_location':str(val('preferred_location')),'work_mode':str(val('work_mode')),'consent_date':parse_date(val('consent_date')),'consent_source':str(val('consent_source')),'do_not_contact_reason':str(val('do_not_contact_reason')),'retention_date':parse_date(val('retention_date')),'exit_date':parse_date(val('exit_date')),'exit_reason':str(val('exit_reason')),'resource_status':str(val('resource_status','Available'))}
             if c:
                 before=_snapshot(c)
-                for k,v in vals.items():setattr(c,k,v)
+                for k,v in vals.items():
+                    if v not in (None,''):setattr(c,k,v)
                 db.flush();after=_snapshot(c);db.add(ImportRow(batch_id=batch.id,entity_type='Candidate',entity_id=c.id,action='update',before_json=json.dumps(before,default=str),after_json=json.dumps(after,default=str),source_row=idx+2));updated+=1
             else:
                 code=source_code or candidate_code(db)
@@ -2823,7 +2830,7 @@ def report_clients(db:Session=Depends(db)):
     return out
 @app.get('/api/reports/funnel')
 def report_funnel(db:Session=Depends(db)):
-    return [{'stage':stage,'count':db.query(JobCandidate).filter(JobCandidate.stage==stage).count()} for stage in ['Sourced','Screening','Interested','Submitted','Client Shortlist','Interview','Selected','Offer','Joining','Rejected','Withdrawn']]
+    return [{'stage':stage,'count':db.query(JobCandidate).filter(JobCandidate.stage==stage).count()} for stage in STATUSES]
 
 @app.get('/api/reports/data-quality')
 def report_data_quality(db:Session=Depends(db)):
@@ -5016,6 +5023,7 @@ def ensure_standard_interview_statuses():
     finally:s.close()
 ensure_standard_interview_statuses()
 
+from .tracker import STATUSES, existing_candidate, fill_blanks, install as install_tracker
 from .ats import install as install_ats
 install_ats(globals())
 
@@ -5024,3 +5032,5 @@ install_recruitment_work(globals())
 
 from .interview_history import install as install_interview_history
 install_interview_history(globals())
+
+install_tracker(globals())

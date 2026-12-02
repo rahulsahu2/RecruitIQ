@@ -4,6 +4,7 @@ from datetime import date, datetime
 from fastapi import HTTPException, Request, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import Column, Integer, String, Text, UniqueConstraint
+from .tracker import existing_candidate
 
 
 def install(n):
@@ -91,6 +92,15 @@ def install(n):
         authorize(request, db, kind, 'edit' if x.record_id else 'create')
         obj = db.get(models[kind], x.record_id) if x.record_id else None
         if x.record_id and not obj: raise HTTPException(404, 'Record not found')
+        found = None
+        if kind == 'candidate' and not x.record_id:
+            found = obj = existing_candidate(db, n['Candidate'], x.core.get('email'), x.core.get('phone'))
+            if found:  # same person uploaded again: only fill what is still empty
+                x.record_id = found.id
+                saved = db.query(ATSInput).filter_by(entity_type=kind, entity_id=found.id).first()
+                saved = json.loads(saved.payload) if saved else {}
+                x.core = {k: v for k, v in x.core.items() if v not in ('', None) and getattr(found, k, None) in ('', None)}
+                x.extra = {k: v for k, v in x.extra.items() if v and not saved.get(k)}
         row = db.query(ATSInput).filter_by(entity_type=kind, entity_id=x.record_id).first() if obj else None
         before = json.loads(row.payload) if row else {}
         data = validate(kind, {**before, **x.extra})
@@ -100,6 +110,7 @@ def install(n):
             for key in schema.model_fields:
                 if hasattr(obj, key):
                     value = getattr(obj, key)
+                    if value is None: continue
                     existing[key] = value.isoformat() if isinstance(value, (date, datetime)) else value
         try: core = schema.model_validate({**existing, **x.core})
         except Exception as exc: raise HTTPException(422, str(exc))
@@ -123,4 +134,4 @@ def install(n):
                     for key in ['name','designation','email','phone']: setattr(contact,key,data[prefix+'_'+key])
         n['audit'](db, 'ats_update', models[kind].__name__, obj.id, json.dumps({'before':before,'after':data}))
         db.commit()
-        return {'id':obj.id, 'ok':True}
+        return {'id':obj.id, 'ok':True, 'existing':bool(found), 'code':getattr(obj,'candidate_code',None)}
