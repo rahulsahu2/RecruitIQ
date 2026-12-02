@@ -73,7 +73,7 @@
     button.addEventListener('click', () => {
       const root = content(); if (!root) return;
       document.getElementById('title').textContent = 'Help'; document.getElementById('subtitle').textContent = 'How to use RecruitIQ safely and consistently';
-      root.innerHTML = '<div class="card rqi-help-card"><h2>RecruitIQ help</h2><h3>Candidate workflow</h3><p>Create or import a candidate, review the extracted details, add skills and qualifications, then save. Use Candidate Tracker to review partial and strong matches before submitting a candidate.</p><h3>Jobs, tracker and interviews</h3><p>A Job is an open requirement. An Offer is a proposed employment package after selection. Schedule interviews only after choosing the relevant job. Record outcomes as Scheduled, Confirmed, Feedback Pending, Completed, Qualified, On Hold, Selected, Rejected, No Show, Cancelled, or Withdrawn.</p><h3>Follow-ups, tasks and communications</h3><p>Use Follow-ups for dated next actions. Use Tasks for work assigned to recruiters. Review recipients and message content before sending any communication.</p><h3>Documents and resume import</h3><p>Resume extraction creates a draft: always review name, contact details, skills and education before saving because CV layouts vary.</p><h3>Administration and safety</h3><p>Administrators manage users, roles, templates and settings. Deleting records is permanent; always confirm the correct record.</p></div>';
+      root.innerHTML = '<div class="card rqi-help-card"><h2>RecruitIQ help</h2><h3>Candidate workflow</h3><p>Create or import a candidate, review the extracted details, add skills and qualifications, then save. Use Candidate Tracker to review partial and strong matches before submitting a candidate.</p><h3>Jobs, tracker and interviews</h3><p>A Job is an open position. An Offer is a proposed employment package after selection. Schedule interviews only after choosing the relevant job. Record outcomes as Scheduled, Confirmed, Feedback Pending, Completed, Qualified, On Hold, Selected, Rejected, No Show, Cancelled, or Withdrawn.</p><h3>Follow-ups, tasks and communications</h3><p>Use Follow-ups for dated next actions. Use Tasks for work assigned to recruiters. Review recipients and message content before sending any communication.</p><h3>Documents and resume import</h3><p>Resume extraction creates a draft: always review name, contact details, skills and education before saving because CV layouts vary.</p><h3>Administration and safety</h3><p>Administrators manage users, roles, templates and settings. Deleting records is permanent; always confirm the correct record.</p></div>';
     });
     header.insertBefore(button, header.firstChild);
   }
@@ -104,12 +104,12 @@ window.userguide = function userguide() {
     <div class="card rqi-help-card">
       <div class="toolbar"><div><h2>RecruitIQ Help & User Manual</h2><p class="muted">The expanded illustrated guide includes 102 screenshots across 30 sections: new and edit forms, lower input sections, candidate skills and academics, job/client postings, import preview and batch history, settings and administration. Includes field guidance, save checks and documented limitations. Revised 13 October 2026.</p></div><div class="actions"><a class="primary" href="/user-guide/view" target="_blank" rel="noopener">Open Complete Illustrated Guide</a><a class="secondary" href="/user-guide/package">Download Offline Package</a></div></div>
       <h3>Recommended daily workflow</h3>
-      <ol><li>Create or import the candidate; review all extracted details.</li><li>Create/check the client and open job requirement.</li><li>Use Candidate Tracker to review the match, gaps and submission stage.</li><li>Schedule and record interviews against the correct candidate/job/company.</li><li>Track offer, joining, placement, tasks and follow-ups.</li></ol>
+      <ol><li>Create or import the candidate; review all extracted details.</li><li>Create/check the client and open job job.</li><li>Use Candidate Tracker to review the match, gaps and submission stage.</li><li>Schedule and record interviews against the correct candidate/job/client.</li><li>Track offer, joining, placement, tasks and follow-ups.</li></ol>
     </div>
     <div class="grid">
       ${[
         ['Candidates','Create, import, search, filter and maintain candidate profiles. Skills drive matching; documents and follow-ups stay linked to the profile.','candidates'],
-        ['Clients & Job Requirements','Create the company and contact, then define the open requirement and required skills.','jobs'],
+        ['Clients & Jobs','Create the company and contact, then define the open job and required skills.','jobs'],
         ['Candidate Tracker','Review each candidate-job pair, match percentage, missing skills, submission stage and interview state.','tracker'],
         ['Interviews, Offers & Placements','Schedule appointment rounds, record outcome, then track offer, joining and placement work.','interviews'],
         ['Tasks & Follow-ups','Assign work to a recruiter, set due date/time and record a completion outcome.','tasks'],
@@ -118,7 +118,7 @@ window.userguide = function userguide() {
         ['Settings & Administration','Administrators manage users, permissions, templates, integrations, automation, backup and organisation options.','admin']
       ].map(([title,text,page]) => `<div class="card"><h3>${title}</h3><p>${text}</p><button class="secondary" type="button" onclick="showPage('${page}')">Open ${title}</button></div>`).join('')}
     </div>
-    <div class="card rqi-help-card"><h3>Before you make a change</h3><p>Open the linked candidate, company and requirement first. A candidate may be considered for many jobs, so update the correct Candidate Tracker row. Use a status or completion note instead of deletion when history matters.</p></div>`;
+    <div class="card rqi-help-card"><h3>Before you make a change</h3><p>Open the linked candidate, client and job first. A candidate may be considered for many jobs, so update the correct Candidate Tracker row. Use a status or completion note instead of deletion when history matters.</p></div>`;
 };
 if (typeof pages !== 'undefined' && typeof pagePermissions !== 'undefined') {
   pages.userguide = ['Help & User Manual', 'Screen-by-screen guidance and downloadable operating manual'];

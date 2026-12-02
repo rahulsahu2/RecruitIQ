@@ -7,13 +7,15 @@ from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Integer, String, Text
 
+from .tracker import TERMINAL
+
 
 def install(n):
     Base, app, db_dep = n['Base'], n['app'], n['db']
     Candidate, Activity = n['Candidate'], n['Activity']
     JobCandidate, Interview, Job = n['JobCandidate'], n['Interview'], n['Job']
     pending_interviews = {'Scheduled', 'Confirmed', 'Rescheduled', 'Feedback Pending', 'On Hold'}
-    terminal_stages = {'Rejected', 'Withdrawn', 'Cancelled', 'Joined', 'Closed', 'Not Joined'}
+    terminal_stages = {'Rejected', 'Withdrawn', 'Cancelled', 'Joined', 'Closed', 'Not Joined'} | TERMINAL
 
     class FollowupResolution(Base):
         __tablename__ = 'followup_resolutions'

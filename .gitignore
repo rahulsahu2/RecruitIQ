@@ -5,5 +5,6 @@ __pycache__/
 *.log
 data/backups/*
 data/documents/*
-*.md
-*.docx
+
+.venv/
+data/*.db
