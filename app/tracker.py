@@ -158,6 +158,8 @@ def install(n):
         links = db.query(JobCandidate).all()
         latest = {(h.candidate_id, h.job_id): h.remarks for h in db.query(TrackerHistory).order_by(TrackerHistory.id) if h.remarks}
         unlinked = set(candidates) - {link.candidate_id for link in links}
+        extras = n['job_extras'](db)
+        own = n['job_extras'](db, 'candidate')
         rows = []
         for link, cid in [(x, x.candidate_id) for x in links] + [(None, cid) for cid in unlinked]:
             c = candidates.get(cid)
@@ -174,7 +176,9 @@ def install(n):
                 'client': clients.get(job.client_id, '') if job else '',
                 'location': (entry.location if entry else '') or c.city or '',
                 'status': link.stage if link else '', 'category': CATEGORY.get(link.stage, PENDING) if link else '',
-                'hr_name': entry.hr_name or '' if entry else '',
+                'hr_name': (entry.hr_name if entry else '') or (extras.get(job.id, {}).get('requirement_owner', '') if job else ''),
+                'candidate_recruiters': ', '.join(n['job_team'](c, own)),
+                'job_recruiters': ', '.join(n['job_team'](job, extras)) if job else '',
                 'submitted_on': added.date().isoformat() if added else '',
                 'recruiter': (link.submitted_by if link else c.recruiter) or '',
                 'remarks': latest.get((cid, link.job_id), '') if link else '',
@@ -218,6 +222,28 @@ def install(n):
         return {'categories': categories, 'statuses': [
             {'status': s, 'category': CATEGORY.get(s, PENDING), 'count': c} for s, c in counts.items() if c]}
 
+    @app.get('/api/tracker/choices')
+    def choices(request: Request, db=Depends(db_dep)):
+        """Values for the Location and HR Name dropdowns. HR names are grouped by client."""
+        authorize(request, db, 'candidates.view', 'jobs.view')
+        jobs = {j.id: j for j in db.query(Job).all()}
+        extras = n['job_extras'](db)
+        people = {}
+        add = lambda client_id, name: (name or '').strip() and people.setdefault(client_id, set()).add(name.strip())
+        for contact in db.query(n['ClientContact']).all():
+            add(contact.client_id, contact.name)
+        for job in jobs.values():
+            add(job.client_id, extras.get(job.id, {}).get('requirement_owner'))
+        locations = {j.location for j in jobs.values()} | {city for (city,) in db.query(Candidate.city)}
+        for entry, job_id in db.query(TrackerEntry, JobCandidate.job_id).join(
+                JobCandidate, JobCandidate.id == TrackerEntry.job_candidate_id):
+            locations.add(entry.location)
+            if job_id in jobs:
+                add(jobs[job_id].client_id, entry.hr_name)
+        return {'locations': sorted({x.strip() for x in locations if x and x.strip()}, key=str.lower),
+                'jobs': {job_id: j.client_id for job_id, j in jobs.items()},
+                'clients': {client_id: sorted(names, key=str.lower) for client_id, names in people.items()}}
+
     # ---- writing ----
     class Details(BaseModel):
         status: str | None = None
@@ -232,6 +258,16 @@ def install(n):
     class Bulk(BaseModel):
         ids: list[int] = Field(min_length=1, max_length=500)
         status: str
+        remarks: str = Field(default='', max_length=5000)
+
+    class Schedule(BaseModel):
+        ids: list[int] = Field(min_length=1, max_length=500)
+        scheduled_at: datetime
+        round: str = Field(default='Interview', max_length=80)
+        mode: str = Field(default='Online', max_length=80)
+        interviewer: str = Field(default='', max_length=160)
+        location: str = Field(default='', max_length=200)
+        meeting_link: str = Field(default='', max_length=500)
         remarks: str = Field(default='', max_length=5000)
 
     def check_status(status):
@@ -269,7 +305,8 @@ def install(n):
         link._remarks = x.remarks.strip()
         db.add(link)
         db.flush()
-        if not (x.hr_name or '').strip():
+        # A job with an HR owner needs nothing stored: the row shows the owner until someone picks another.
+        if not (x.hr_name or '').strip() and not n['job_extras'](db).get(x.job_id, {}).get('requirement_owner'):
             previous = db.query(TrackerEntry.hr_name).join(
                 JobCandidate, JobCandidate.id == TrackerEntry.job_candidate_id).filter(
                 JobCandidate.job_id == x.job_id, TrackerEntry.hr_name != '').order_by(JobCandidate.id.desc()).first()
@@ -306,6 +343,42 @@ def install(n):
         db.commit()
         return {'ok': True, 'updated': len(links)}
 
+    @app.post('/api/tracker/schedule')
+    def schedule(x: Schedule, request: Request, db=Depends(db_dep)):
+        """Book the interview and move the tracker status, for one or several candidates of one job."""
+        authorize(request, db, 'jobs.edit', 'interviews.create')
+        if x.meeting_link and not x.meeting_link.startswith(('https://', 'http://')):
+            raise HTTPException(422, 'Meeting link must start with https:// or http://')
+        ids = set(x.ids)
+        links = db.query(JobCandidate).filter(JobCandidate.id.in_(ids)).all()
+        if len(links) != len(ids):
+            raise HTTPException(404, 'Some selected submissions no longer exist; refresh the tracker')
+        if len({link.job_id for link in links}) != 1:
+            raise HTTPException(422, 'Bulk scheduling works only on candidates submitted against the same job')
+        if any(n['candidate_work_closed'](db, link.candidate_id) for link in links):
+            raise HTTPException(409, 'Reopen recruitment work before scheduling another interview')
+        details = {k: getattr(x, k).strip() for k in ('mode', 'interviewer', 'location', 'meeting_link')}
+        round_name, rescheduled = x.round.strip() or 'Interview', 0
+        for link in links:
+            # The same round still waiting to happen is moved, not booked twice.
+            booked = db.query(Interview).filter(
+                Interview.job_candidate_id == link.id, Interview.round == round_name,
+                Interview.status.in_(['Scheduled', 'Confirmed', 'Rescheduled'])).order_by(Interview.id.desc()).first()
+            if booked:
+                rescheduled += 1
+                booked.status = 'Rescheduled'
+            else:
+                booked = Interview(job_candidate_id=link.id, round=round_name, status='Scheduled')
+                db.add(booked)
+            booked.scheduled_at = x.scheduled_at.replace(tzinfo=None)
+            for key, value in details.items():
+                setattr(booked, key, value)
+            status = 'Interview Rescheduled' if booked.status == 'Rescheduled' else 'Interview Scheduled'
+            note = f'{round_name} on {booked.scheduled_at:%d-%m-%Y %H:%M}'
+            apply(db, link, Details(status=status, remarks=f'{note}. {x.remarks.strip()}' if x.remarks.strip() else note))
+        db.commit()
+        return {'ok': True, 'scheduled': len(links) - rescheduled, 'rescheduled': rescheduled}
+
     # ---- history, CV, Excel ----
     @app.get('/api/tracker/candidates/{cid}/history')
     def history(cid: int, request: Request, db=Depends(db_dep)):
@@ -335,7 +408,8 @@ def install(n):
                 'old': e.old_status, 'new': e.new_status, 'remarks': e.remarks or '', 'by': e.changed_by,
                 'at': e.changed_at.isoformat() + 'Z'})
         resume = db.query(Document).filter_by(candidate_id=cid, category='Resume').first()
-        return {'candidate': {**n['serialize_candidate'](c), 'has_cv': bool(resume)}, 'submissions': list(submissions.values())}
+        return {'candidate': {**n['serialize_candidate'](c), 'has_cv': bool(resume),
+                              'recruiters': n['job_team'](c, n['job_extras'](db, 'candidate'))}, 'submissions': list(submissions.values())}
 
     @app.get('/api/tracker/candidates/{cid}/cv')
     def view_cv(cid: int, request: Request, db=Depends(db_dep)):
@@ -363,7 +437,7 @@ def install(n):
                ('Experience (Years)', 'experience'), ('Current Company', 'current_company'), ('Designation', 'designation'),
                ('Current CTC', 'current_ctc'), ('Expected CTC', 'expected_ctc'), ('Notice Period (Days)', 'notice_period'),
                ('Submitted On', 'submitted_on'),
-               ('Recruiter', 'recruiter'), ('Latest Remarks', 'remarks')]
+               ('Recruiter', 'recruiter'), ('Job Recruiters', 'job_recruiters'), ('Candidate Recruiters', 'candidate_recruiters'), ('Latest Remarks', 'remarks')]
 
     @app.get('/api/tracker/export.xlsx')
     def export(request: Request, q: str = '', job_id: int | None = None, from_date: date | None = None,

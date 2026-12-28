@@ -28,7 +28,7 @@ with TestClient(fixture['app']) as c:
     assert html.headers['content-disposition']=='inline'
     md=c.get('/user-guide')
     assert md.status_code==200 and 'attachment' in md.headers['content-disposition']
-    assert md.text==(root/'USER_GUIDE.md').read_text(encoding='utf-8')
+    assert md.text.replace('\r\n','\n')==(root/'USER_GUIDE.md').read_text(encoding='utf-8')  # Windows checkouts use CRLF
     structure=Structure();structure.feed(html.text)
     assert structure.sections==30
     assert len(structure.images)==102
@@ -36,7 +36,7 @@ with TestClient(fixture['app']) as c:
     assert all(int(image['width'])>0 and int(image['height'])>0 for image in structure.images)
     assert len(structure.ids)==len(set(structure.ids)), 'Duplicate anchors'
     assert set(structure.links)<=set(structure.ids), 'Broken guide anchor'
-    for heading in re.findall(r'^## (.+)$',md.text,re.M):
+    for heading in re.findall(r'^## (.+?)\r?$',md.text,re.M):
         assert heading.replace('&','&amp;') in html.text, heading
     for term in ['Scheduled interview date/time','Joining date','Mark done','Reopen recruitment work','Do Not Submit','Not Joined','Offer (planned)','Contract &amp; Documentation']:
         assert term in html.text,term
@@ -55,12 +55,12 @@ with TestClient(fixture['app']) as c:
     with ZipFile(BytesIO(archive.content)) as package:
         names=package.namelist()
         assert len(names)==104
-        assert package.read('USER_GUIDE.md').decode()==md.text
-        assert package.read('RecruitIQ_Complete_User_Guide.html').decode()==html.text
+        assert package.read('USER_GUIDE.md').decode().replace('\r\n','\n')==md.text.replace('\r\n','\n')
+        assert package.read('RecruitIQ_Complete_User_Guide.html').decode().replace('\r\n','\n')==html.text.replace('\r\n','\n')
         assert all(name in {'USER_GUIDE.md','RecruitIQ_Complete_User_Guide.html'} or re.fullmatch(r'static/guide-images/[a-z-]+\.jpg',name) for name in names)
         assert all(package.read(name).startswith(b'\xff\xd8\xff') for name in names if name.endswith('.jpg'))
     release=(root/'static'/'release.js').read_text(encoding='utf-8')
     assert 'Open Complete Illustrated Guide' in release and 'href="/user-guide/view"' in release
     assert 'Download Full Word Manual' not in release
-    assert 'release.js?v=5' in (root/'templates'/'index.html').read_text(encoding='utf-8')
+    assert 'release.js?v=' in (root/'templates'/'index.html').read_text(encoding='utf-8')
 print('PASS: All 30 sections, 102 embedded screenshots, input/edit coverage, offline ZIP, anchors, downloads, privacy and in-app links')

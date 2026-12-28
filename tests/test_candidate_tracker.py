@@ -104,6 +104,57 @@ with TestClient(app) as c:
     assert c.post(f'/api/candidates/{cid}/skills', json={'skill': 'Snowflake'}).status_code == 200
     assert [x['id'] for x in c.get('/api/candidates', params={'keyword': 'snowflake'}).json()] == [cid]
 
+    # Exporting ticked candidates gives those only; an unreadable list gives nobody.
+    for ids, expected in ((str(cid), 1), ('junk', 0)):
+        picked = c.get('/api/export/candidates.xlsx', params={'candidate_ids': ids})
+        assert load_workbook(BytesIO(picked.content))['Candidates'].max_row == expected + 1, ids
+
+    # HR / requirement owner and several recruiters per job.
+    owned = c.post('/api/ats/job', json={'core': {'title': 'Owned Job', 'client_id': fixture.cid, 'recruiter': 'Primary Rec'},
+                                         'extra': {'requirement_owner': 'Ritu HR', 'co_recruiters': 'Second Rec\nThird Rec'}}).json()['id']
+    person = c.post('/api/candidates', json={'first_name': 'Owner', 'email': 'owner@example.test'}).json()['id']
+    link = c.post('/api/tracker/submissions', json={'candidate_id': person, 'job_id': owned}).json()['id']
+    row = next(r for r in rows() if r['job_candidate_id'] == link)
+    assert row['hr_name'] == 'Ritu HR' and row['job_recruiters'] == 'Primary Rec, Second Rec, Third Rec', row
+    assert link in {r['job_candidate_id'] for r in rows(q='third rec')}
+    choices = c.get('/api/tracker/choices').json()
+    assert 'Ritu HR' in choices['clients'][str(choices['jobs'][str(owned)])] and 'Pune' in choices['locations']
+    assert c.put(f'/api/tracker/submissions/{link}', json={'hr_name': 'Other HR'}).status_code == 200
+    assert next(r for r in rows() if r['job_candidate_id'] == link)['hr_name'] == 'Other HR'
+    listed = next(j for j in c.get('/api/jobs').json() if j['id'] == owned)
+    assert listed['recruiter'] == 'Primary Rec' and listed['recruiters'] == ['Primary Rec', 'Second Rec', 'Third Rec']
+    assert {r['recruiter']: r['jobs'] for r in c.get('/api/reports/recruiter').json()}['Second Rec'] == 1
+    assert 'Primary Rec, Second Rec, Third Rec' in c.get('/api/export/jobs.csv').text
+    # Saving the job again without these inputs keeps them.
+    assert c.post('/api/ats/job', json={'record_id': owned, 'core': {}, 'extra': {}}).status_code == 200
+    assert c.get(f'/api/ats/job/{owned}').json()['data']['requirement_owner'] == 'Ritu HR'
+
+    # Scheduling from the tracker books the interview and moves the status; booking the same round again moves it.
+    booking = {'ids': [link], 'scheduled_at': '2027-01-05T11:30', 'round': 'HR', 'mode': 'Online', 'interviewer': 'Meera'}
+    assert c.post('/api/tracker/schedule', json=booking).json() == {'ok': True, 'scheduled': 1, 'rescheduled': 0}
+    assert next(r for r in rows() if r['job_candidate_id'] == link)['status'] == 'Interview Scheduled'
+    moved = c.post('/api/tracker/schedule', json={**booking, 'scheduled_at': '2027-01-06T15:00'}).json()
+    assert moved['rescheduled'] == 1
+    booked = [i for i in c.get('/api/interviews').json() if i['job_candidate_id'] == link]
+    assert len(booked) == 1 and booked[0]['scheduled_at'].startswith('2027-01-06T15:00') and booked[0]['status'] == 'Rescheduled'
+    assert next(r for r in rows() if r['job_candidate_id'] == link)['status'] == 'Interview Rescheduled'
+    other = next(r['job_candidate_id'] for r in rows() if r['job_candidate_id'] and r['job_id'] != owned)
+    assert c.post('/api/tracker/schedule', json={**booking, 'ids': [link, other]}).status_code == 422
+    for bad in ({'scheduled_at': 'soon'}, {'meeting_link': 'javascript:alert(1)'}):
+        assert c.post('/api/tracker/schedule', json={**booking, **bad}).status_code == 422, bad
+
+    assert listed['hr_owner'] == 'Ritu HR' and 'HR Owner' in c.get('/api/export/jobs.csv').text
+    # A candidate can have several recruiters too.
+    shared = c.post('/api/ats/candidate', json={'core': {'first_name': 'Shared', 'email': 'shared@example.test', 'recruiter': 'Primary Rec'},
+                                             'extra': {'co_recruiters': 'Fourth Rec'}}).json()['id']
+    assert next(r for r in rows(q='fourth rec') if r['candidate_id'] == shared)['candidate_recruiters'] == 'Primary Rec, Fourth Rec'
+    assert {r['recruiter']: r['candidates'] for r in c.get('/api/reports/recruiter').json()}['Fourth Rec'] == 1
+    assert 'Primary Rec, Fourth Rec' in c.get('/api/export/candidates.csv').text
+
+    for person in (next(x for x in c.get('/api/candidates').json() if x['id'] == shared), c.get(f'/api/candidates/{shared}').json(),
+                   c.get(f'/api/tracker/candidates/{shared}/history').json()['candidate']):
+        assert person['recruiters'] == ['Primary Rec', 'Fourth Rec'], person
+
     # A negative outcome ends that opportunity only.
     assert c.put(f'/api/tracker/submissions/{one}', json={'status': 'Interview Rejected'}).status_code == 200
     work = c.get(f'/api/recruitment/candidates/{cid}/work').json()

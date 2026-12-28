@@ -9,7 +9,7 @@
       ['Contract & Documentation', [['agreement_start','Agreement Start Date','date'],['agreement_end','Agreement End Date (optional)','date'],['agreement_status','Agreement Status',['Draft','Pending Signature','Signed','Active','Expired','Terminated']]]]
     ],
     job: [
-      ['Job Details', [['sub_locations','Sub-locations (comma separated)'],['age_min','Minimum Age (optional)','number'],['age_max','Maximum Age (optional)','number'],['jd_url','Job Description URL','url'],['recruitment_requirement','Recruitment Scope',['CV Submission','Interview Line-up','Both']],['cvs_required','Number of CVs Required','number'],['received_date','Job Received Date','date'],['tat','Turnaround Time','number'],['tat_unit','TAT Unit',['Hours','Days']],['requirement_type','Job Type',['New Job','Replacement','Additional Headcount','Backfill']]]],
+      ['Job Details', [['requirement_owner','HR / Requirement Owner',[]],['sub_locations','Sub-locations (comma separated)'],['age_min','Minimum Age (optional)','number'],['age_max','Maximum Age (optional)','number'],['jd_url','Job Description URL','url'],['recruitment_requirement','Recruitment Scope',['CV Submission','Interview Line-up','Both']],['cvs_required','Number of CVs Required','number'],['received_date','Job Received Date','date'],['tat','Turnaround Time','number'],['tat_unit','TAT Unit',['Hours','Days']],['requirement_type','Job Type',['New Job','Replacement','Additional Headcount','Backfill']]]],
       ['Interview Defaults', [['interview_date','Interview Date','date'],['interview_time','Interview Time','time'],['interview_mode','Interview Mode',['Online','In-person','Telephonic']],['interview_location','Interview Location'],['meeting_link','Meeting Link','url'],['interviewer_name','Interviewer Name'],['interviewer_designation','Interviewer Designation'],['interview_round','Interview Round',['HR','Technical','Managerial','Final','Other']]]]
     ],
     candidate: [['Candidate Details', [['gender','Gender (optional)',['Female','Male','Non-binary','Prefer not to say','Self-described']],['dob','Date of Birth (optional)','date'],['highest_qualification','Highest Qualification'],['resume_url','Resume / CV URL','url']]]]
@@ -22,8 +22,8 @@
   function organize(form,panel,kind){
     const layouts={
       client:[['1. Client Details',['name','industry','ats_locations_handled','ats_onboarding_date']],['2. Primary SPOC Details',['ats_primary_name','ats_primary_designation','ats_primary_email','ats_primary_phone']],['3. Escalation Contact Details',['ats_escalation_name','ats_escalation_designation','ats_escalation_email','ats_escalation_phone']],['4. Account Management',['account_manager','ats_submission_format','upload:Submission Template','status','remarks']],['5. Contract & Documentation',['upload:Agreement','ats_agreement_start','ats_agreement_end','ats_agreement_status','upload:Other']]],
-      job:[['Job',['client_id','title','location','ats_sub_locations','openings','min_experience','max_experience','min_ctc','max_ctc','ats_age_min','ats_age_max','recruiter','upload:Job Description','ats_jd_url','ats_recruitment_requirement','ats_cvs_required','ats_interview_date','ats_interview_time','ats_interview_mode','ats_interview_location','ats_meeting_link','ats_interviewer_name','ats_interviewer_designation','ats_interview_round','ats_received_date','ats_tat','ats_tat_unit','priority','ats_requirement_type','remarks']]],
-      candidate:[['Candidate Details',['first_name','last_name','email','phone','ats_gender','ats_dob','ats_highest_qualification','city','state','country','total_experience','current_company','designation','current_ctc','expected_ctc','notice_period','upload:Resume','ats_resume_url','source']]]
+      job:[['Job',['client_id','ats_requirement_owner','title','required_skills','preferred_skills','location','ats_sub_locations','openings','min_experience','max_experience','min_ctc','max_ctc','ats_age_min','ats_age_max','recruiter','ats_co_recruiters','upload:Job Description','ats_jd_url','ats_recruitment_requirement','ats_cvs_required','ats_interview_date','ats_interview_time','ats_interview_mode','ats_interview_location','ats_meeting_link','ats_interviewer_name','ats_interviewer_designation','ats_interview_round','ats_received_date','ats_tat','ats_tat_unit','priority','ats_requirement_type','remarks']]],
+      candidate:[['Candidate Details',['first_name','last_name','email','phone','ats_gender','ats_dob','ats_highest_qualification','city','state','country','total_experience','current_company','designation','current_ctc','expected_ctc','notice_period','recruiter','ats_co_recruiters','upload:Resume','ats_resume_url','source']]]
     };
     const nodes=new Map();
     form.querySelectorAll('[name], [data-ats-category]').forEach(input=>{const key=input.dataset.atsCategory?'upload:'+input.dataset.atsCategory:input.name;const wrapper=input.closest('.field');if(wrapper&&!nodes.has(key))nodes.set(key,wrapper);});
@@ -47,6 +47,26 @@
       const help=document.createElement('small');help.className='muted';help.textContent='Enter a number, then choose Hours or Days. Example: 2 Days.';count.after(help);
     }
   }
+  // HR / Requirement Owner comes from the chosen client's people; extra recruiters are tick boxes.
+  async function jobPeople(form,panel,extra,users){
+    const choices=await api('/api/tracker/choices').catch(()=>({clients:{}}));
+    const owner=panel.querySelector('[name="ats_requirement_owner"]'),client=form.querySelector('[name="client_id"]');
+    const fill=current=>{
+      const names=[...new Set([...(choices.clients[client?.value||'null']||[]),...(current?[current]:[])])];
+      owner.innerHTML='<option value="">Select</option>'+names.map(x=>`<option ${x===current?'selected':''}>${esc(x)}</option>`).join('')+'<option value="__add__">+ Add new…</option>';
+    };
+    fill(extra.requirement_owner||'');
+    client?.addEventListener('change',()=>fill(''));
+    owner.addEventListener('change',()=>{if(owner.value!=='__add__')return;const name=(prompt('Add new HR / requirement owner')||'').trim().slice(0,160);if(name)fill(name);else owner.value='';});
+    coRecruiters(panel,extra,users);
+  }
+  function coRecruiters(panel,extra,users){
+    const chosen=new Set(String(extra.co_recruiters||'').split('\n').filter(Boolean));
+    const box=document.createElement('div');box.className='field';
+    box.innerHTML='<label>Additional Recruiters</label><div class="check-list">'+[...new Set([...users.map(u=>u.name),...chosen])].map(x=>`<label><input type="checkbox" value="${esc(x)}" ${chosen.has(x)?'checked':''}> ${esc(x)}</label>`).join('')+'</div><input type="hidden" name="ats_co_recruiters">';
+    const hidden=box.querySelector('input[type="hidden"]'),sync=()=>{hidden.value=[...box.querySelectorAll('input[type="checkbox"]:checked')].map(x=>x.value).join('\n');};
+    sync();box.addEventListener('change',sync);panel.querySelector('.formgrid').append(box);
+  }
   async function enhance(kind,id) {
     const forms=[...document.querySelectorAll(`#${kind}Form`)]; const form=forms.at(-1);
     if(!form || form.dataset.atsReady)return; form.dataset.atsReady='1';
@@ -64,12 +84,14 @@
       const input=form.querySelector('[name="ats_highest_qualification"]');const list=document.createElement('datalist');list.id='atsDegrees'+Date.now();list.innerHTML=names.map(x=>`<option value="${esc(x)}">`).join('');input.setAttribute('list',list.id);input.after(list);
       const notice=form.querySelector('[name="notice_period"]');if(notice){const dl=document.createElement('datalist');dl.id='atsNotice'+Date.now();dl.innerHTML=[0,7,15,30,45,60,90].map(x=>`<option value="${x}">${x===0?'Immediate':x+' days'}</option>`).join('');notice.setAttribute('list',dl.id);notice.after(dl);}
     }
-    const labels={name:'Client Name',industry:'Industry / Segment',phone:'Contact Number',source:'Candidate Source',openings:'Number of Positions',location:'Primary Job Location',total_experience:'Total Experience (Years)',city:kind==='candidate'?'Current Location / City':'City',remarks:kind==='job'?'Remarks / Special Instructions':'Remarks',recruiter:kind==='candidate'?'Handling Recruiter':'Recruiter'};
+    const labels={name:'Client Name',industry:'Industry / Segment',phone:'Contact Number',source:'Candidate Source',openings:'Number of Positions',location:'Primary Job Location',total_experience:'Total Experience (Years)',city:kind==='candidate'?'Current Location / City':'City',remarks:kind==='job'?'Remarks / Special Instructions':'Remarks',required_skills:'Mandatory Skills (comma separated)',preferred_skills:'Preferred Skills (comma separated)',recruiter:'Primary Recruiter'};
     for(const [key,label] of Object.entries(labels)){const input=form.querySelector(`[name="${key}"]`);const node=input?.closest('.field')?.querySelector('label');if(node)node.textContent=label;}
     for(const key of ['recruiter','account_manager']){const input=form.querySelector(`[name="${key}"]`);if(!input)continue;const value=input.value;const select=document.createElement('select');select.name=key;select.innerHTML='<option value="">Unassigned</option>'+[...new Set([...users.map(u=>u.name),...(value?[value]:[])])].map(x=>`<option ${x===value?'selected':''}>${esc(x)}</option>`).join('');input.replaceWith(select);}
     if(kind==='client'){const input=form.querySelector('[name="industry"]');if(input){const list=document.createElement('datalist');list.id='atsIndustry'+Date.now();list.innerHTML=['IT / Software','BFSI','Healthcare','Manufacturing','Retail','Telecom','Education','Logistics','Other'].map(x=>`<option value="${x}">`).join('');input.setAttribute('list',list.id);input.after(list);}}
     if(kind==='client'){const input=form.querySelector('[name="status"]');const select=document.createElement('select');select.name='status';select.innerHTML=[...new Set(['Active','Inactive','On Hold',input.value].filter(Boolean))].map(value=>`<option ${value===input.value?'selected':''}>${esc(value)}</option>`).join('');input.replaceWith(select);}
     const tatLabel=form.querySelector('[name="ats_tat"]')?.closest('label');if(tatLabel)tatLabel.firstChild.textContent='TAT — Number of hours / days';
+    if(kind==='job')await jobPeople(form,panel,extra,users);
+    if(kind==='candidate')coRecruiters(panel,extra,users);
     organize(form,panel,kind);
     let recordId=id;const done=new Set();
     async function documents(){if(!recordId)return;const rows=await api('/api/documents');panel.querySelector('.ats-documents').innerHTML=rows.filter(x=>(x.entity_type===kind&&x.entity_id===recordId)||(kind==='candidate'&&x.candidate_id===recordId)).map(x=>`<p><a href="/api/documents/${x.id}/download" target="_blank" rel="noopener">${esc(x.filename)}</a> · ${esc(x.category)}</p>`).join('');}
@@ -112,5 +134,5 @@
   pages.clients=['Clients / Onboarding','Client details, contacts and agreements'];pages.jobs=['Jobs','Jobs and candidate pipeline'];
   document.querySelector('[data-page="clients"]').textContent='▣ Clients / Onboarding';document.querySelector('[data-page="jobs"]').textContent='▤ Jobs';
   const originalProfile=window.viewCandidate;
-  window.viewCandidate=async function(id){await originalProfile.call(this,id);const profile=[...document.querySelectorAll('.recruitiq-modal .profile-head')].at(-1)?.parentElement;if(!profile)return;const {data}=await api(`/api/ats/candidate/${id}`);const section=document.createElement('section');section.className='card';section.innerHTML='<h3>Candidate Details</h3><table><tbody>'+definitions.candidate[0][1].map(([key,label])=>`<tr><th>${esc(label)}</th><td>${esc(data[key]||'Not provided')}</td></tr>`).join('')+'</tbody></table>';profile.querySelector('.profile-head').after(section);for(const heading of profile.querySelectorAll('h3'))if(heading.textContent==='Academic Qualifications')heading.textContent='Education, Certifications & Courses';};
+  window.viewCandidate=async function(id){await originalProfile.call(this,id);const profile=[...document.querySelectorAll('.recruitiq-modal .profile-head')].at(-1)?.parentElement;if(!profile)return;const [{data},person]=await Promise.all([api(`/api/ats/candidate/${id}`),api(`/api/candidates/${id}`)]);const team=document.createElement('p');team.className='profile-recruiters';team.innerHTML=`<b>Recruiters:</b> ${esc((person.recruiters||[]).join(', ')||'Unassigned')}`;const head=[...profile.querySelectorAll('.profile-head')].at(-1);(head.children[1]||head).append(team);const section=document.createElement('section');section.className='card';section.innerHTML='<h3>Candidate Details</h3><table><tbody>'+definitions.candidate[0][1].map(([key,label])=>`<tr><th>${esc(label)}</th><td>${esc(data[key]||'Not provided')}</td></tr>`).join('')+'</tbody></table>';profile.querySelector('.profile-head').after(section);for(const heading of profile.querySelectorAll('h3'))if(heading.textContent==='Academic Qualifications')heading.textContent='Education, Certifications & Courses';};
 })();
