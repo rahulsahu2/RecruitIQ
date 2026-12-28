@@ -688,6 +688,8 @@ def candidate_profile_summary(db,cid):
 
 def candidate_query(s,p):
     q=s.query(Candidate)
+    if p.get('candidate_ids'):  # ticked rows only; anything unreadable matches nobody, never everybody
+        q=q.filter(Candidate.id.in_([int(x) for x in str(p['candidate_ids']).split(',') if x.strip().isdigit()]))
     if p.get('q'):
         like=f"%{p['q']}%"; q=q.filter(or_(Candidate.first_name.ilike(like),Candidate.last_name.ilike(like),Candidate.phone.ilike(like),Candidate.email.ilike(like),Candidate.current_company.ilike(like),Candidate.designation.ilike(like),Candidate.city.ilike(like),Candidate.state.ilike(like),Candidate.tags.ilike(like)))
     for word in str(p.get('keyword') or '').split():  # each word must match profile, skills or education
@@ -1128,12 +1130,12 @@ DATE_FIELDS={'joining_date','contract_start','contract_end','last_verified','con
 def candidate_values(x):return {k:(parse_date(v) if k in DATE_FIELDS else v) for k,v in x.model_dump().items()}
 @app.get('/api/candidates')
 def candidates(q:str='',keyword:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,limit:int=5000,db:Session=Depends(db)):
-    p=locals();rows=candidate_query(db,p).limit(min(limit,10000)).all();um=user_labels(db,[getattr(c,'created_by_user_id',None) for c in rows]+[getattr(c,'updated_by_user_id',None) for c in rows]);return [serialize_candidate(c,um) for c in rows]
+    p=locals();rows=candidate_query(db,p).limit(min(limit,10000)).all();um=user_labels(db,[getattr(c,'created_by_user_id',None) for c in rows]+[getattr(c,'updated_by_user_id',None) for c in rows]);own=job_extras(db,'candidate');return [{**serialize_candidate(c,um),'recruiters':job_team(c,own)} for c in rows]
 @app.get('/api/candidates/{cid}')
 def get_candidate(cid:int,db:Session=Depends(db)):
     c=db.get(Candidate,cid)
     if not c:raise HTTPException(404,'Candidate not found')
-    um=user_labels(db,[getattr(c,'created_by_user_id',None),getattr(c,'updated_by_user_id',None)]);d=serialize_candidate(c,um);d['documents']=[{'id':x.id,'filename':x.filename,'category':x.category,'version':x.version,'expiry_date':str(x.expiry_date or ''),'size':x.size,'verified':x.verified,'created_at':x.created_at.isoformat()} for x in db.query(Document).filter_by(candidate_id=cid).order_by(Document.category,Document.version.desc()).all()]
+    um=user_labels(db,[getattr(c,'created_by_user_id',None),getattr(c,'updated_by_user_id',None)]);d=serialize_candidate(c,um);d['recruiters']=job_team(c,job_extras(db,'candidate'));d['documents']=[{'id':x.id,'filename':x.filename,'category':x.category,'version':x.version,'expiry_date':str(x.expiry_date or ''),'size':x.size,'verified':x.verified,'created_at':x.created_at.isoformat()} for x in db.query(Document).filter_by(candidate_id=cid).order_by(Document.category,Document.version.desc()).all()]
     d['employment']=[{'id':x.id,'company':x.company,'designation':x.designation,'start_date':str(x.start_date or ''),'end_date':str(x.end_date or ''),'location':x.location or '','ctc':x.ctc,'employment_type':x.employment_type or '','reason_leaving':x.reason_leaving or ''} for x in db.query(Employment).filter_by(candidate_id=cid).order_by(Employment.start_date.desc()).all()]
     activity_rows=db.query(Activity).filter_by(candidate_id=cid).order_by(Activity.created_at.desc()).limit(100).all()
     activity_users=user_labels(db,[getattr(x,'created_by_user_id',None) for x in activity_rows]+[getattr(x,'assigned_user_id',None) for x in activity_rows])
@@ -1178,7 +1180,7 @@ def bulk_delete_candidates(x:CandidateBulkDeleteIn,request:Request,db:Session=De
     return {'ok':True,'deleted':deleted,'count':len(deleted)}
 
 @app.post('/api/candidates/resume-preview')
-async def preview_candidate_resume(file:UploadFile=File(...)):
+async def preview_candidate_resume(file:UploadFile=File(...),db:Session=Depends(db)):
     """Read PDF/DOCX resumes and provide suggestions that must be reviewed before saving."""
     safe=Path(file.filename or 'resume').name
     ext=Path(safe).suffix.lower()
@@ -1256,6 +1258,12 @@ async def preview_candidate_resume(file:UploadFile=File(...)):
                 if not role and index+1<len(lines): role=lines[index+1].strip()
                 if re.fullmatch(r"[A-Za-z0-9 .'/&()\-]{3,80}",role) and len(role.split())<=8:
                     designation=role; break
+
+    wanted=[s for row in db.query(Job.required_skills,Job.preferred_skills) for value in row for s in re.split(r'[,;\n]',value or '')]
+    domain=keywords(text,wanted)
+    skills=domain+[x for x in skills if x.lower() not in {d.lower() for d in domain}]
+    now_company,now_role=current_job(lines,text)
+    company=company or now_company; designation=now_role if now_role and not first_value(['current designation','designation','current role']) else designation
 
     # Identify clear education entries separately; they must never be stored as skills.
     education=[]
@@ -1509,7 +1517,7 @@ def jobs(status:str='',q:str='',db:Session=Depends(db)):
     query=db.query(Job)
     if status:query=query.filter(Job.status==status)
     if q:query=query.filter(or_(Job.title.ilike(f'%{q}%'),Job.job_code.ilike(f'%{q}%')))
-    rows=query.order_by(Job.created_at.desc()).all();um=user_labels(db,[getattr(j,'created_by_user_id',None) for j in rows]+[getattr(j,'updated_by_user_id',None) for j in rows]);return [{'id':j.id,'job_code':j.job_code,'client_id':j.client_id,'client':db.get(Client,j.client_id).name if db.get(Client,j.client_id) else '','title':j.title,'location':j.location or '','work_mode':j.work_mode or '','min_experience':j.min_experience,'max_experience':j.max_experience,'openings':j.openings,'target_closure':str(j.target_closure or ''),'employment_type':j.employment_type or '','recruiter':j.recruiter or '','priority':j.priority,'status':j.status,'required_skills':j.required_skills or '','created_at':j.created_at.isoformat() if j.created_at else '','updated_at':j.updated_at.isoformat() if getattr(j,'updated_at',None) else '','created_by':um.get(getattr(j,'created_by_user_id',None),''),'updated_by':um.get(getattr(j,'updated_by_user_id',None),'')} for j in rows]
+    rows=query.order_by(Job.created_at.desc()).all();um=user_labels(db,[getattr(j,'created_by_user_id',None) for j in rows]+[getattr(j,'updated_by_user_id',None) for j in rows]);extras=job_extras(db);return [{'id':j.id,'job_code':j.job_code,'client_id':j.client_id,'client':db.get(Client,j.client_id).name if db.get(Client,j.client_id) else '','title':j.title,'location':j.location or '','work_mode':j.work_mode or '','min_experience':j.min_experience,'max_experience':j.max_experience,'openings':j.openings,'target_closure':str(j.target_closure or ''),'employment_type':j.employment_type or '','recruiter':j.recruiter or '','recruiters':job_team(j,extras),'hr_owner':extras.get(j.id,{}).get('requirement_owner',''),'priority':j.priority,'status':j.status,'required_skills':j.required_skills or '','created_at':j.created_at.isoformat() if j.created_at else '','updated_at':j.updated_at.isoformat() if getattr(j,'updated_at',None) else '','created_by':um.get(getattr(j,'created_by_user_id',None),''),'updated_by':um.get(getattr(j,'updated_by_user_id',None),'')} for j in rows]
 @app.post('/api/jobs')
 def create_job(x:JobIn,db:Session=Depends(db)):
     if x.client_id is not None and not db.get(Client,x.client_id):raise HTTPException(400,'Invalid client')
@@ -1866,7 +1874,7 @@ def email_interview_summary(iid:int,x:dict,db:Session=Depends(db)):
     if not settings.smtp_enabled or not settings.smtp_host or not settings.smtp_from_email: raise HTTPException(400,'SMTP is not configured')
     display=(company_profile_row(db).display_name or settings.company_name or 'RecruitIQ').strip()
     subject=x.get('subject') or f"Interview Summary - {summary['candidate']} - {summary['job']}"
-    lines=[f"Candidate: {summary['candidate']}",f"Company: {summary['company'] or '-'}",f"Requirement: {summary['job'] or '-'}",'', 'Interview History:']
+    lines=[f"Candidate: {summary['candidate']}",f"Client: {summary['company'] or '-'}",f"Job: {summary['job'] or '-'}",'', 'Interview History:']
     for r in summary['rounds']:
         lines.append(f"{r['scheduled_at']} | {r['round']} | {r['interviewer']} | {r['status']} | Score: {r['score'] if r['score'] is not None else '-'}")
         if r['feedback']: lines.append(f"Feedback: {r['feedback']}")
@@ -2126,15 +2134,19 @@ def detect_mapping(cols):
         for a in als:
             if a in low:m[target]=low[a];break
     return m
-def export_df(s,p):return pd.DataFrame([serialize_candidate(c) for c in candidate_query(s,p).limit(100000).all()],columns=EXPORT_FIELDS)
+def export_df(s,p):
+    found=candidate_query(s,p).limit(100000).all();own=job_extras(s,'candidate')
+    df=pd.DataFrame([serialize_candidate(c) for c in found],columns=EXPORT_FIELDS)
+    df['all_recruiters']=[', '.join(job_team(c,own)) for c in found]
+    return df
 @app.get('/api/export/candidates.xlsx')
-def export_xlsx(q:str='',keyword:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,db:Session=Depends(db)):
+def export_xlsx(q:str='',keyword:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,candidate_ids:str='',db:Session=Depends(db)):
     p=locals();df=export_df(db,p);bio=io.BytesIO()
     with pd.ExcelWriter(bio,engine='openpyxl') as w:
         df.to_excel(w,index=False,sheet_name='Candidates');pd.DataFrame([{'Generated':datetime.now().isoformat(),'Records':len(df),'Filters':json.dumps({k:v for k,v in p.items() if k!='db' and v not in ('',None,False)})}]).to_excel(w,index=False,sheet_name='Summary')
     bio.seek(0);return StreamingResponse(bio,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename=RecruitIQ_Candidates_Filtered.xlsx'})
 @app.get('/api/export/candidates.csv')
-def export_csv(q:str='',keyword:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,db:Session=Depends(db)):
+def export_csv(q:str='',keyword:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,candidate_ids:str='',db:Session=Depends(db)):
     df=export_df(db,locals());bio=io.StringIO();df.to_csv(bio,index=False);return StreamingResponse(iter([bio.getvalue()]),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=RecruitIQ_Candidates_Filtered.csv'})
 @app.post('/api/import/candidates/preview')
 async def import_preview(file:UploadFile=File(...)):
@@ -2207,7 +2219,7 @@ def rollback_import(batch_id:int,db:Session=Depends(db)):
     batch.rollback_available=False;batch.status='Rolled Back';db.commit();audit(db,'import_rollback','ImportBatch',batch.id,json.dumps({'batch_code':batch.batch_code,'restored':restored,'deleted':deleted}));return {'ok':True,'batch_code':batch.batch_code,'restored':restored,'deleted':deleted}
 
 def template_xlsx(kind):
-    fields={'candidates':['Candidate ID','First Name','Last Name','Phone','Email','City','State','Country','Address','Preferred Location','Work Mode','Current Company','Designation','Total Experience','Relevant Experience','Current CTC','Expected CTC','Notice Period','Joining Date','Employment Type','Contract Start Date','Contract End Date','Availability','Source','Recruiter','Status','Tags','Remarks','Consent Status','Consent Date','Consent Source','Do Not Contact','Do Not Contact Reason','Retention Date','Exit Date','Exit Reason','Resource Status','Last Verified','LinkedIn URL','GitHub URL'],'jobs':['Job ID','Client','Job Title','Department','Location','Work Mode','Min Experience','Max Experience','Required Skills','Preferred Skills','Min CTC','Max CTC','Openings','Open Date','Target Closure Date','Employment Type','Contract Duration','Notice Requirement','Recruiter','Priority','Status','Description','Remarks'],'clients':['Client ID','Company Name','Industry','Website','Address','City','State','Country','Account Manager','Payment Terms','Status','Remarks'],'contracts':['Candidate ID','Candidate Name','Client','Job ID','Start Date','End Date','Billing Rate','Salary','Notice Period','Renewal Status','Renewal Date','Status','Notes'],'placements':['Candidate ID','Candidate Name','Client','Job ID','Joining Date','Salary','Billing Amount','Recruitment Fee','Invoice Number','Invoice Date','Payment Due Date','Payment Status','Guarantee End Date','Replacement Status','Remarks'],'interviews':['Job Candidate ID','Scheduled At','Round','Interviewer','Meeting Link','Status','Feedback']}
+    fields={'candidates':['Candidate ID','First Name','Last Name','Phone','Email','City','State','Country','Address','Preferred Location','Work Mode','Current Company','Designation','Total Experience','Relevant Experience','Current CTC','Expected CTC','Notice Period','Joining Date','Employment Type','Contract Start Date','Contract End Date','Availability','Source','Recruiter','Status','Tags','Remarks','Consent Status','Consent Date','Consent Source','Do Not Contact','Do Not Contact Reason','Retention Date','Exit Date','Exit Reason','Resource Status','Last Verified','LinkedIn URL','GitHub URL'],'jobs':['Job ID','Client','Job Title','Department','Location','Work Mode','Min Experience','Max Experience','Required Skills','Preferred Skills','Min CTC','Max CTC','Openings','Open Date','Target Closure Date','Employment Type','Contract Duration','Notice Requirement','Recruiter','Priority','Status','Description','Remarks'],'clients':['Client ID','Client Name','Industry','Website','Address','City','State','Country','Account Manager','Payment Terms','Status','Remarks'],'contracts':['Candidate ID','Candidate Name','Client','Job ID','Start Date','End Date','Billing Rate','Salary','Notice Period','Renewal Status','Renewal Date','Status','Notes'],'placements':['Candidate ID','Candidate Name','Client','Job ID','Joining Date','Salary','Billing Amount','Recruitment Fee','Invoice Number','Invoice Date','Payment Due Date','Payment Status','Guarantee End Date','Replacement Status','Remarks'],'interviews':['Job Candidate ID','Scheduled At','Round','Interviewer','Meeting Link','Status','Feedback']}
     data={f:[''] for f in fields[kind]};df=pd.DataFrame(data);sample=df.copy();sample.iloc[0]=['EXAMPLE' if i==0 else '' for i in range(len(df.columns))];bio=io.BytesIO()
     with pd.ExcelWriter(bio,engine='openpyxl') as w:
         df.to_excel(w,index=False,sheet_name='Template');sample.to_excel(w,index=False,sheet_name='Example')
@@ -2237,7 +2249,7 @@ def export_entity_csv(entity:str,request:Request,db:Session=Depends(db)):
     return _write_export(df,'csv',f'RecruitIQ_{entity}_Export_{datetime.now().strftime("%Y%m%d_%H%M%S")}')
 
 IMPORT_DEFINITIONS={
- 'clients': {'name':'Company Name','required':['Company Name']},
+ 'clients': {'name':'Client Name','required':['Client Name']},
  'jobs': {'name':'Job Title','required':['Job Title']},
  'interviews': {'name':'Scheduled At','required':['Scheduled At']},
  'contracts': {'name':'Candidate ID','required':['Candidate ID']},
@@ -2270,7 +2282,7 @@ def _import_entity_rows(entity,df,batch,db):
             obj=None;before={};after={}
             if entity=='clients':
                 name=str(_v(row,['Company Name','Client Name','name'])).strip()
-                if not name: raise ValueError('Missing Company Name')
+                if not name: raise ValueError('Missing Client Name')
                 obj=db.query(Client).filter(Client.name==name).first()
                 vals={'name':name,'industry':str(_v(row,['Industry','industry'])),'website':str(_v(row,['Website','website'])),'address':str(_v(row,['Address','address'])),'city':str(_v(row,['City','city'])),'state':str(_v(row,['State','state'])),'country':str(_v(row,['Country','country'],'India')),'account_manager':str(_v(row,['Account Manager','account_manager'])),'payment_terms':str(_v(row,['Payment Terms','payment_terms'])),'status':str(_v(row,['Status','status'],'Active')),'remarks':str(_v(row,['Remarks','remarks']))}
                 if obj: before=_snapshot(obj); [setattr(obj,k,v) for k,v in vals.items()]; updated+=1; action='update'
@@ -2817,10 +2829,12 @@ def report_summary(db:Session=Depends(db)):
     return {'candidates':db.query(Candidate).count(),'active_candidates':db.query(Candidate).filter(Candidate.status!='Archived').count(),'open_jobs':db.query(Job).filter(Job.status=='Open').count(),'clients':db.query(Client).count(),'interviews':db.query(Interview).count(),'pending_feedback':db.query(Interview).filter(Interview.status=='Feedback Pending').count(),'offers':db.query(Offer).count(),'pending_offers':db.query(Offer).filter(Offer.status=='Pending').count(),'placements':db.query(Placement).count(),'active_contracts':db.query(Contract).filter(Contract.status=='Active').count(),'contract_expiring_30':db.query(Contract).filter(Contract.end_date.between(t,t+timedelta(days=30))).count(),'revenue':float(db.query(func.coalesce(func.sum(Placement.recruitment_fee),0)).scalar() or 0),'outstanding':float(db.query(func.coalesce(func.sum(Placement.recruitment_fee),0)).filter(Placement.payment_status!='Paid').scalar() or 0)}
 @app.get('/api/reports/recruiter')
 def report_recruiters(db:Session=Depends(db)):
-    names=sorted({x.recruiter for x in db.query(Candidate).filter(Candidate.recruiter!='').all()})
+    extras=job_extras(db);teams=[job_team(j,extras) for j in db.query(Job).all()]
+    own=job_extras(db,'candidate');mine=[job_team(c,own) for c in db.query(Candidate).all()]
+    names=sorted({n for t in teams+mine for n in t})
     out=[]
     for name in names:
-        out.append({'recruiter':name,'candidates':db.query(Candidate).filter(Candidate.recruiter==name).count(),'jobs':db.query(Job).filter(Job.recruiter==name).count(),'placements':db.query(Placement).join(Candidate,Placement.candidate_id==Candidate.id).filter(Candidate.recruiter==name).count()})
+        out.append({'recruiter':name,'candidates':sum(name in t for t in mine),'jobs':sum(name in t for t in teams),'placements':db.query(Placement).join(Candidate,Placement.candidate_id==Candidate.id).filter(Candidate.recruiter==name).count()})
     return out
 @app.get('/api/reports/client')
 def report_clients(db:Session=Depends(db)):
@@ -3008,10 +3022,10 @@ def _export_dataframe(entity, db, filters=None):
         return pd.DataFrame([serialize_candidate(c) for c in rows])
     if entity == 'clients':
         rows=db.query(Client).order_by(Client.name).limit(100000).all()
-        return pd.DataFrame([{'ID':c.id,'Company Name':c.name,'Industry':c.industry or '', 'Website':c.website or '', 'Address':c.address or '', 'City':c.city or '', 'State':c.state or '', 'Country':c.country or '', 'Account Manager':c.account_manager or '', 'Payment Terms':c.payment_terms or '', 'Status':c.status or '', 'Remarks':c.remarks or ''} for c in rows])
+        return pd.DataFrame([{'ID':c.id,'Client Name':c.name,'Industry':c.industry or '', 'Website':c.website or '', 'Address':c.address or '', 'City':c.city or '', 'State':c.state or '', 'Country':c.country or '', 'Account Manager':c.account_manager or '', 'Payment Terms':c.payment_terms or '', 'Status':c.status or '', 'Remarks':c.remarks or ''} for c in rows])
     if entity == 'jobs':
         rows=db.query(Job).order_by(Job.created_at.desc()).limit(100000).all()
-        return pd.DataFrame([{'ID':j.id,'Job ID':j.job_code,'Client':(db.get(Client,j.client_id).name if j.client_id and db.get(Client,j.client_id) else ''),'Job Title':j.title,'Department':j.department or '','Location':j.location or '','Work Mode':j.work_mode or '','Min Experience':j.min_experience,'Max Experience':j.max_experience,'Required Skills':j.required_skills or '','Preferred Skills':j.preferred_skills or '','Min CTC':j.min_ctc,'Max CTC':j.max_ctc,'Openings':j.openings,'Open Date':str(j.open_date or ''),'Target Closure':str(j.target_closure or ''),'Employment Type':j.employment_type or '','Contract Duration':j.contract_duration or '','Notice Requirement':j.notice_requirement,'Recruiter':j.recruiter or '','Priority':j.priority or '','Status':j.status or '','Description':j.description or '','Remarks':j.remarks or ''} for j in rows])
+        extras=job_extras(db);return pd.DataFrame([{'ID':j.id,'Job ID':j.job_code,'Client':(db.get(Client,j.client_id).name if j.client_id and db.get(Client,j.client_id) else ''),'Job Title':j.title,'Department':j.department or '','Location':j.location or '','Work Mode':j.work_mode or '','Min Experience':j.min_experience,'Max Experience':j.max_experience,'Required Skills':j.required_skills or '','Preferred Skills':j.preferred_skills or '','Min CTC':j.min_ctc,'Max CTC':j.max_ctc,'Openings':j.openings,'Open Date':str(j.open_date or ''),'Target Closure':str(j.target_closure or ''),'Employment Type':j.employment_type or '','Contract Duration':j.contract_duration or '','Notice Requirement':j.notice_requirement,'Recruiter':', '.join(job_team(j,extras)),'HR Owner':extras.get(j.id,{}).get('requirement_owner',''),'Priority':j.priority or '','Status':j.status or '','Description':j.description or '','Remarks':j.remarks or ''} for j in rows])
     if entity == 'interviews':
         rows=db.query(Interview).order_by(Interview.scheduled_at.desc()).limit(100000).all()
         out=[]
@@ -3724,7 +3738,7 @@ def email_interview_summary(iid:int,x:dict,db:Session=Depends(db)):
     if not settings.smtp_enabled or not settings.smtp_host or not settings.smtp_from_email: raise HTTPException(400,'SMTP is not configured')
     display=(company_profile_row(db).display_name or settings.company_name or 'RecruitIQ').strip()
     subject=x.get('subject') or f"Interview Summary - {summary['candidate']} - {summary['job']}"
-    lines=[f"Candidate: {summary['candidate']}",f"Company: {summary['company'] or '-'}",f"Requirement: {summary['job'] or '-'}",'', 'Interview History:']
+    lines=[f"Candidate: {summary['candidate']}",f"Client: {summary['company'] or '-'}",f"Job: {summary['job'] or '-'}",'', 'Interview History:']
     for r in summary['rounds']:
         lines.append(f"{r['scheduled_at']} | {r['round']} | {r['interviewer']} | {r['status']} | Score: {r['score'] if r['score'] is not None else '-'}")
         if r['feedback']: lines.append(f"Feedback: {r['feedback']}")
@@ -3984,7 +3998,11 @@ def detect_mapping(cols):
         for a in als:
             if a in low:m[target]=low[a];break
     return m
-def export_df(s,p):return pd.DataFrame([serialize_candidate(c) for c in candidate_query(s,p).limit(100000).all()],columns=EXPORT_FIELDS)
+def export_df(s,p):
+    found=candidate_query(s,p).limit(100000).all();own=job_extras(s,'candidate')
+    df=pd.DataFrame([serialize_candidate(c) for c in found],columns=EXPORT_FIELDS)
+    df['all_recruiters']=[', '.join(job_team(c,own)) for c in found]
+    return df
 @app.get('/api/export/candidates.xlsx')
 def export_xlsx(q:str='',status:str='',employment_type:str='',availability:str='',source:str='',recruiter:str='',city:str='',state:str='',current_company:str='',experience_min:Optional[float]=None,experience_max:Optional[float]=None,notice_max:Optional[int]=None,ctc_min:Optional[float]=None,ctc_max:Optional[float]=None,contract_before:str='',contract_after:str='',followup_due:bool=False,db:Session=Depends(db)):
     p=locals();df=export_df(db,p);bio=io.BytesIO()
@@ -4065,7 +4083,7 @@ def rollback_import(batch_id:int,db:Session=Depends(db)):
     batch.rollback_available=False;batch.status='Rolled Back';db.commit();audit(db,'import_rollback','ImportBatch',batch.id,json.dumps({'batch_code':batch.batch_code,'restored':restored,'deleted':deleted}));return {'ok':True,'batch_code':batch.batch_code,'restored':restored,'deleted':deleted}
 
 def template_xlsx(kind):
-    fields={'candidates':['Candidate ID','First Name','Last Name','Phone','Email','City','State','Country','Address','Preferred Location','Work Mode','Current Company','Designation','Total Experience','Relevant Experience','Current CTC','Expected CTC','Notice Period','Joining Date','Employment Type','Contract Start Date','Contract End Date','Availability','Source','Recruiter','Status','Tags','Remarks','Consent Status','Consent Date','Consent Source','Do Not Contact','Do Not Contact Reason','Retention Date','Exit Date','Exit Reason','Resource Status','Last Verified','LinkedIn URL','GitHub URL'],'jobs':['Job ID','Client','Job Title','Department','Location','Work Mode','Min Experience','Max Experience','Required Skills','Preferred Skills','Min CTC','Max CTC','Openings','Open Date','Target Closure Date','Employment Type','Contract Duration','Notice Requirement','Recruiter','Priority','Status','Description','Remarks'],'clients':['Client ID','Company Name','Industry','Website','Address','City','State','Country','Account Manager','Payment Terms','Status','Remarks'],'contracts':['Candidate ID','Candidate Name','Client','Job ID','Start Date','End Date','Billing Rate','Salary','Notice Period','Renewal Status','Renewal Date','Status','Notes'],'placements':['Candidate ID','Candidate Name','Client','Job ID','Joining Date','Salary','Billing Amount','Recruitment Fee','Invoice Number','Invoice Date','Payment Due Date','Payment Status','Guarantee End Date','Replacement Status','Remarks'],'interviews':['Job Candidate ID','Scheduled At','Round','Interviewer','Meeting Link','Status','Feedback']}
+    fields={'candidates':['Candidate ID','First Name','Last Name','Phone','Email','City','State','Country','Address','Preferred Location','Work Mode','Current Company','Designation','Total Experience','Relevant Experience','Current CTC','Expected CTC','Notice Period','Joining Date','Employment Type','Contract Start Date','Contract End Date','Availability','Source','Recruiter','Status','Tags','Remarks','Consent Status','Consent Date','Consent Source','Do Not Contact','Do Not Contact Reason','Retention Date','Exit Date','Exit Reason','Resource Status','Last Verified','LinkedIn URL','GitHub URL'],'jobs':['Job ID','Client','Job Title','Department','Location','Work Mode','Min Experience','Max Experience','Required Skills','Preferred Skills','Min CTC','Max CTC','Openings','Open Date','Target Closure Date','Employment Type','Contract Duration','Notice Requirement','Recruiter','Priority','Status','Description','Remarks'],'clients':['Client ID','Client Name','Industry','Website','Address','City','State','Country','Account Manager','Payment Terms','Status','Remarks'],'contracts':['Candidate ID','Candidate Name','Client','Job ID','Start Date','End Date','Billing Rate','Salary','Notice Period','Renewal Status','Renewal Date','Status','Notes'],'placements':['Candidate ID','Candidate Name','Client','Job ID','Joining Date','Salary','Billing Amount','Recruitment Fee','Invoice Number','Invoice Date','Payment Due Date','Payment Status','Guarantee End Date','Replacement Status','Remarks'],'interviews':['Job Candidate ID','Scheduled At','Round','Interviewer','Meeting Link','Status','Feedback']}
     data={f:[''] for f in fields[kind]};df=pd.DataFrame(data);sample=df.copy();sample.iloc[0]=['EXAMPLE' if i==0 else '' for i in range(len(df.columns))];bio=io.BytesIO()
     with pd.ExcelWriter(bio,engine='openpyxl') as w:
         df.to_excel(w,index=False,sheet_name='Template');sample.to_excel(w,index=False,sheet_name='Example')
@@ -4095,7 +4113,7 @@ def export_entity_csv(entity:str,request:Request,db:Session=Depends(db)):
     return _write_export(df,'csv',f'RecruitIQ_{entity}_Export_{datetime.now().strftime("%Y%m%d_%H%M%S")}')
 
 IMPORT_DEFINITIONS={
- 'clients': {'name':'Company Name','required':['Company Name']},
+ 'clients': {'name':'Client Name','required':['Client Name']},
  'jobs': {'name':'Job Title','required':['Job Title']},
  'interviews': {'name':'Scheduled At','required':['Scheduled At']},
  'contracts': {'name':'Candidate ID','required':['Candidate ID']},
@@ -4128,7 +4146,7 @@ def _import_entity_rows(entity,df,batch,db):
             obj=None;before={};after={}
             if entity=='clients':
                 name=str(_v(row,['Company Name','Client Name','name'])).strip()
-                if not name: raise ValueError('Missing Company Name')
+                if not name: raise ValueError('Missing Client Name')
                 obj=db.query(Client).filter(Client.name==name).first()
                 vals={'name':name,'industry':str(_v(row,['Industry','industry'])),'website':str(_v(row,['Website','website'])),'address':str(_v(row,['Address','address'])),'city':str(_v(row,['City','city'])),'state':str(_v(row,['State','state'])),'country':str(_v(row,['Country','country'],'India')),'account_manager':str(_v(row,['Account Manager','account_manager'])),'payment_terms':str(_v(row,['Payment Terms','payment_terms'])),'status':str(_v(row,['Status','status'],'Active')),'remarks':str(_v(row,['Remarks','remarks']))}
                 if obj: before=_snapshot(obj); [setattr(obj,k,v) for k,v in vals.items()]; updated+=1; action='update'
@@ -4634,7 +4652,7 @@ def report_recruiters(db:Session=Depends(db)):
     names=sorted({x.recruiter for x in db.query(Candidate).filter(Candidate.recruiter!='').all()})
     out=[]
     for name in names:
-        out.append({'recruiter':name,'candidates':db.query(Candidate).filter(Candidate.recruiter==name).count(),'jobs':db.query(Job).filter(Job.recruiter==name).count(),'placements':db.query(Placement).join(Candidate,Placement.candidate_id==Candidate.id).filter(Candidate.recruiter==name).count()})
+        out.append({'recruiter':name,'candidates':sum(name in t for t in mine),'jobs':db.query(Job).filter(Job.recruiter==name).count(),'placements':db.query(Placement).join(Candidate,Placement.candidate_id==Candidate.id).filter(Candidate.recruiter==name).count()})
     return out
 @app.get('/api/reports/client')
 def report_clients(db:Session=Depends(db)):
@@ -4822,10 +4840,10 @@ def _export_dataframe(entity, db, filters=None):
         return pd.DataFrame([serialize_candidate(c) for c in rows])
     if entity == 'clients':
         rows=db.query(Client).order_by(Client.name).limit(100000).all()
-        return pd.DataFrame([{'ID':c.id,'Company Name':c.name,'Industry':c.industry or '', 'Website':c.website or '', 'Address':c.address or '', 'City':c.city or '', 'State':c.state or '', 'Country':c.country or '', 'Account Manager':c.account_manager or '', 'Payment Terms':c.payment_terms or '', 'Status':c.status or '', 'Remarks':c.remarks or ''} for c in rows])
+        return pd.DataFrame([{'ID':c.id,'Client Name':c.name,'Industry':c.industry or '', 'Website':c.website or '', 'Address':c.address or '', 'City':c.city or '', 'State':c.state or '', 'Country':c.country or '', 'Account Manager':c.account_manager or '', 'Payment Terms':c.payment_terms or '', 'Status':c.status or '', 'Remarks':c.remarks or ''} for c in rows])
     if entity == 'jobs':
         rows=db.query(Job).order_by(Job.created_at.desc()).limit(100000).all()
-        return pd.DataFrame([{'ID':j.id,'Job ID':j.job_code,'Client':(db.get(Client,j.client_id).name if j.client_id and db.get(Client,j.client_id) else ''),'Job Title':j.title,'Department':j.department or '','Location':j.location or '','Work Mode':j.work_mode or '','Min Experience':j.min_experience,'Max Experience':j.max_experience,'Required Skills':j.required_skills or '','Preferred Skills':j.preferred_skills or '','Min CTC':j.min_ctc,'Max CTC':j.max_ctc,'Openings':j.openings,'Open Date':str(j.open_date or ''),'Target Closure':str(j.target_closure or ''),'Employment Type':j.employment_type or '','Contract Duration':j.contract_duration or '','Notice Requirement':j.notice_requirement,'Recruiter':j.recruiter or '','Priority':j.priority or '','Status':j.status or '','Description':j.description or '','Remarks':j.remarks or ''} for j in rows])
+        extras=job_extras(db);return pd.DataFrame([{'ID':j.id,'Job ID':j.job_code,'Client':(db.get(Client,j.client_id).name if j.client_id and db.get(Client,j.client_id) else ''),'Job Title':j.title,'Department':j.department or '','Location':j.location or '','Work Mode':j.work_mode or '','Min Experience':j.min_experience,'Max Experience':j.max_experience,'Required Skills':j.required_skills or '','Preferred Skills':j.preferred_skills or '','Min CTC':j.min_ctc,'Max CTC':j.max_ctc,'Openings':j.openings,'Open Date':str(j.open_date or ''),'Target Closure':str(j.target_closure or ''),'Employment Type':j.employment_type or '','Contract Duration':j.contract_duration or '','Notice Requirement':j.notice_requirement,'Recruiter':', '.join(job_team(j,extras)),'HR Owner':extras.get(j.id,{}).get('requirement_owner',''),'Priority':j.priority or '','Status':j.status or '','Description':j.description or '','Remarks':j.remarks or ''} for j in rows])
     if entity == 'interviews':
         rows=db.query(Interview).order_by(Interview.scheduled_at.desc()).limit(100000).all()
         out=[]
@@ -5023,6 +5041,7 @@ def ensure_standard_interview_statuses():
     finally:s.close()
 ensure_standard_interview_statuses()
 
+from .cv import current_job, keywords
 from .tracker import STATUSES, existing_candidate, fill_blanks, install as install_tracker
 from .ats import install as install_ats
 install_ats(globals())

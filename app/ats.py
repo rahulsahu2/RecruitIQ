@@ -21,10 +21,20 @@ def install(n):
     ATSInput.__table__.create(n['engine'], checkfirst=True)
     fields = {
         'client': 'locations_handled onboarding_date submission_format agreement_start agreement_end agreement_status primary_name primary_designation primary_email primary_phone escalation_name escalation_designation escalation_email escalation_phone',
-        'job': 'sub_locations age_min age_max jd_url recruitment_requirement cvs_required interview_date interview_time interview_mode interview_location meeting_link interviewer_name interviewer_designation interview_round received_date tat tat_unit requirement_type',
-        'candidate': 'gender dob highest_qualification resume_url',
+        'job': 'requirement_owner co_recruiters sub_locations age_min age_max jd_url recruitment_requirement cvs_required interview_date interview_time interview_mode interview_location meeting_link interviewer_name interviewer_designation interview_round received_date tat tat_unit requirement_type',
+        'candidate': 'co_recruiters gender dob highest_qualification resume_url',
     }
     models = {'client': n['Client'], 'job': n['Job'], 'candidate': n['Candidate']}
+
+    def job_extras(db, kind='job'):
+        return {r.entity_id: json.loads(r.payload or '{}') for r in db.query(ATSInput).filter_by(entity_type=kind)}
+
+    def job_team(job, extras):
+        """Primary recruiter first, then the additional ones. Works for a job or a candidate."""
+        names = [job.recruiter or ''] + str(extras.get(job.id, {}).get('co_recruiters') or '').split('\n')
+        return list(dict.fromkeys(x.strip() for x in names if x.strip()))
+
+    n['job_extras'], n['job_team'] = job_extras, job_team
 
     def authorize(request, db, kind, action):
         if kind not in models: raise HTTPException(404, 'Unknown record type')
