@@ -522,6 +522,7 @@ def permission_for(path,method):
     if path.startswith('/api/scheduled-exports'): return 'scheduled_exports.manage'
     if path.startswith('/api/candidates/') and (path.endswith('/skills') or path.endswith('/photo')): return 'candidates.edit'
     if path.startswith('/api/candidate-skills/'): return 'candidates.edit'
+    if path.startswith('/api/employment-history/'): return 'candidates.edit'
     if path.startswith('/api/candidates/') and path.endswith('/education'): return 'candidates.edit'
     if path.startswith('/api/candidate-education/'): return 'candidates.edit'
     if path.startswith('/api/workflow-rules'): return 'workflow.manage' if method in {'POST','PUT','DELETE'} else 'workflow.view'
@@ -628,8 +629,8 @@ def num(v):
     if v is None or (isinstance(v,float) and pd.isna(v)):return None
     try:return float(str(v).replace(',','').replace('₹','').replace('LPA','').strip())
     except:return None
-def candidate_code(s):return f"CAND-{(s.query(func.max(Candidate.id)).scalar() or 0)+1:06d}"
-def job_code(s):return f"JOB-{(s.query(func.max(Job.id)).scalar() or 0)+1:06d}"
+def candidate_code(s):return f"CAND-{(s.query(func.max(Candidate.id)).execution_options(skip_access=True).scalar() or 0)+1:06d}"
+def job_code(s):return f"JOB-{(s.query(func.max(Job.id)).execution_options(skip_access=True).scalar() or 0)+1:06d}"
 def audit(s,action,entity,eid,details=''):
     a=actor_info();s.add(AuditLog(user_id=a.get('id'),username=a.get('username') or 'system',action=action,entity_type=entity,entity_id=eid,details=details,ip_address=a.get('ip','')));s.commit()
 def seed_options(s):
@@ -727,7 +728,7 @@ async def auth_permission_middleware(request:Request,call_next):
                 return JSONResponse({'detail':f'Permission denied: {perm}'},status_code=403)
             token=_actor_ctx.set({'id':user.id if user else None,'username':user.username if user else 'system','ip':request.client.host if request.client else ''})
             request.state.user=user
-            try:return await call_next(request)
+            try:return enter_access(s,user,path,method) or await call_next(request)
             finally:_actor_ctx.reset(token)
     return await call_next(request)
 
@@ -5053,3 +5054,6 @@ from .interview_history import install as install_interview_history
 install_interview_history(globals())
 
 install_tracker(globals())
+
+from .access import install as install_access
+install_access(globals())

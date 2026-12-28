@@ -615,17 +615,13 @@ const v121BaseJobMatchFiltersHTML=jobMatchFiltersHTML;
 jobMatchFiltersHTML=function(job,w){
   return v121BaseJobMatchFiltersHTML(job,w).replace('Find Suitable Candidates</button>','Find Suitable Candidates</button><button type="button" class="secondary" id="browseAllCandidates">Browse All Candidates</button>');
 };
-const v121BaseRenderJobMatches=renderJobMatches;
-renderJobMatches=function(w,rows){
-  v121BaseRenderJobMatches(w,rows);
-  const browse=w.body.querySelector('#browseAllCandidates');
-  if(browse)browse.onclick=()=>{
-    const form=w.body.querySelector('#matchForm');if(!form)return;
-    let manual=form.querySelector('[name="manual"]');
-    if(!manual){manual=form.ownerDocument.createElement('input');manual.type='hidden';manual.name='manual';form.append(manual);}
-    manual.value='true';runJobMatch(w,w.jobId);
-  };
-};
+// Delegated, so the button works before the first search has been run.
+document.addEventListener('click',e=>{
+  const form=e.target.closest?.('#browseAllCandidates')?.closest('#matchForm');if(!form)return;
+  let manual=form.querySelector('[name="manual"]');
+  if(!manual){manual=document.createElement('input');manual.type='hidden';manual.name='manual';form.append(manual);}
+  manual.value='true';form.requestSubmit();
+});
 
 
 // v12.2 assignment feedback: explain skipped records and provide a direct
