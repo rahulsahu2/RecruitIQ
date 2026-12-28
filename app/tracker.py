@@ -51,13 +51,22 @@ def existing_candidate(db, Candidate, email, phone):
     if not email and not phone:
         return None
     # shortcut: linear scan of contact columns; add normalised indexed columns past ~100k candidates.
-    by_phone = None
-    for cid, other_email, other_phone in db.query(Candidate.id, Candidate.email, Candidate.phone).order_by(Candidate.id):
+    by_phone = found = None
+    everyone = db.query(Candidate.id, Candidate.email, Candidate.phone).order_by(Candidate.id)
+    # Duplicates are checked against every candidate, including ones this user may not see.
+    for cid, other_email, other_phone in everyone.execution_options(skip_access=True):
         if email and str(other_email or '').strip().lower() == email:
-            return db.get(Candidate, cid)
+            found = cid
+            break
         if phone and not by_phone and _digits(other_phone) == phone:
             by_phone = cid
-    return db.get(Candidate, by_phone) if by_phone else None
+    found = found or by_phone
+    if not found:
+        return None
+    candidate = db.get(Candidate, found)
+    if not candidate:
+        raise HTTPException(409, 'This candidate already exists. Ask the administrator for access.')
+    return candidate
 
 
 def fill_blanks(record, values):
